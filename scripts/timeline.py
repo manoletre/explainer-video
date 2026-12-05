@@ -7,7 +7,11 @@ aligned to Whisper's word timestamps, so a scene says "when bracket 2 of line bi
 of a number of seconds. Lines without a voice yet are estimated from the word count.
 narration.py can set SECTIONS = {first_key: "2 · Title"}, THEME, CAPTIONS, GAP (0.5), PAUSE (1.0),
 LEAD (1.0), TAIL (2.0), FPS (30), SIZE ((1920, 1080)).
+A line can hold pauses: "<0.6>" between two sentences adds 0.6 s of silence there (the clip is cut in
+the quiet between the two words, and everything after it moves later); at the end of a line it adds
+to the gap before the next line. The marker is not spoken and needs no new audio.
 """
+import array
 import difflib
 import importlib.util
 import json
@@ -36,8 +40,44 @@ def load(d):
     return mod
 
 
+PAUSE_MARK = re.compile(r"<(\d+(?:\.\d+)?)>")
+
+
+def unmarked(text):
+    """The line without its <0.6> pause marks."""
+    return PAUSE_MARK.sub(" ", text)
+
+
+def pauses_of(text):
+    """{index of the word a pause comes after: seconds}, from the <0.6> marks in a line."""
+    out = {}
+    for mk in PAUSE_MARK.finditer(text):
+        i = len(script_words(text[:mk.start()])) - 1
+        if i >= 0:
+            out[i] = out.get(i, 0.0) + float(mk.group(1))
+    return out
+
+
+def quiet_point(wav, lo, hi):
+    """The middle of the quietest 120 ms of a clip between lo and hi seconds: where to cut it."""
+    with wave.open(str(wav)) as w:
+        ch, sw, rate, n = w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getnframes()
+        if sw != 2:
+            return (lo + hi) / 2
+        lo, hi = max(0.0, lo), min(n / rate, hi)
+        w.setpos(int(lo * rate))
+        a = array.array("h", w.readframes(max(0, int((hi - lo) * rate))))
+    step = int(rate * 0.01) * ch
+    e = [sum(x * x for x in a[i:i + step]) for i in range(0, len(a) - step + 1, step)]
+    if len(e) < 12:
+        return (lo + hi) / 2
+    best = min(range(len(e) - 11), key=lambda i: sum(e[i:i + 12]))
+    return lo + (best + 6) * 0.01
+
+
 def script_words(text):
     """[(word as written, bracket index or None)], punctuation kept on its word."""
+    text = unmarked(text)
     out, span, inside = [], -1, False
     for part in re.split(r"(\[|\])", text):
         if part == "[":
@@ -138,6 +178,20 @@ def build(d):
             estimated.append(key)
             dur = max(1.5, len(sw) / WPS)
             times = [(dur * i / len(sw), dur * (i + 1) / len(sw)) for i in range(len(sw))] if sw else []
+        cuts, after = [], 0.0  # [second in the clip, silence put in there]; silence after the line
+        for i, sil in sorted(pauses_of(text).items()):
+            if i >= len(sw) - 1:
+                after += sil
+                continue
+            (a0, a1), (b0, b1) = times[i], times[i + 1]
+            c = quiet_point(wav, (a0 + a1) / 2, b1) if key not in estimated else a1
+            times[i] = (min(a0, c), min(a1, c))
+            times[i + 1] = (max(b0, c), max(b1, c))
+            cuts.append([round(c, 3), sil, i])
+        for c, sil, i in cuts:
+            times = [(a + sil, b + sil) if j > i else (a, b) for j, (a, b) in enumerate(times)]
+        cuts = [[c, sil] for c, sil, _ in cuts]
+        dur += sum(sil for _, sil in cuts)
         words = [{"w": w, "start": round(t + a, 3), "end": round(t + b, 3), "span": s}
                  for (w, s), (a, b) in zip(sw, times)]
         n_spans = max([s for _, s in sw if s is not None], default=-1) + 1
@@ -145,10 +199,10 @@ def build(d):
         for i in range(n_spans):
             ws = [w for w in words if w["span"] == i]
             spans.append({"i": i, "text": " ".join(w["w"] for w in ws), "start": ws[0]["start"], "end": ws[-1]["end"]})
-        out.append({"key": key, "start": round(t, 3), "end": round(t + dur, 3), "text": text, "spans": spans,
-                    "words": words})
+        out.append({"key": key, "start": round(t, 3), "end": round(t + dur, 3), "text": unmarked(text), "spans": spans,
+                    "words": words, "cuts": cuts})
         cues += cues_of(words)
-        t += dur + gap
+        t += dur + after + gap
     total = round(t - gap + tail, 3)
     secs[-1]["end"] = total
     for a, b in zip(cues, cues[1:]):
@@ -160,8 +214,8 @@ def build(d):
 
 def write_track(d, tl, out):
     """One WAV of the whole narration: every clip at its start, silence between."""
-    clips = [(ln["start"], d / "audio" / f"{ln['key']}.wav") for ln in tl["lines"]]
-    first = next((c for _, c in clips if c.exists()), None)
+    clips = [(ln["start"], d / "audio" / f"{ln['key']}.wav", ln.get("cuts", [])) for ln in tl["lines"]]
+    first = next((c for _, c, _ in clips if c.exists()), None)
     params = (1, 2, 24000)
     if first:
         with wave.open(str(first)) as w:
@@ -174,7 +228,7 @@ def write_track(d, tl, out):
         o.setsampwidth(sw)
         o.setframerate(rate)
         written = 0
-        for start, clip in clips:
+        for start, clip, cuts in clips:
             if not clip.exists():
                 continue
             with wave.open(str(clip)) as w:
@@ -190,8 +244,23 @@ def write_track(d, tl, out):
             if at > written:
                 o.writeframes(b"\0" * frame * (at - written))
                 written = at
-            o.writeframes(data)
-            written += len(data) // frame
+            edge = 0
+            if cuts and sw == 2:  # fade 10 ms out and in around each cut, so it cannot click
+                pcm, n = array.array("h", data), round(0.01 * rate)
+                for c, _ in cuts:
+                    m = min(round(c * rate), len(pcm) // ch)
+                    for j in range(max(0, m - n), min(len(pcm) // ch, m + n)):
+                        g = abs(j - m) / n
+                        for k in range(ch):
+                            pcm[j * ch + k] = int(pcm[j * ch + k] * g)
+                data = pcm.tobytes()
+            for c, secs in cuts:  # a pause inside the line: the clip up to the cut, then silence
+                upto = min(round(c * rate), len(data) // frame)
+                o.writeframes(data[edge * frame:upto * frame] + b"\0" * frame * round(secs * rate))
+                written += upto - edge + round(secs * rate)
+                edge = upto
+            o.writeframes(data[edge * frame:])
+            written += len(data) // frame - edge
         end = round(tl["duration"] * rate)
         if end > written:
             o.writeframes(b"\0" * frame * (end - written))

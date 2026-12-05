@@ -19,7 +19,7 @@ import voice as V  # noqa: E402
 
 def plain(line):
     """The words as spoken: without say()'s [brackets]."""
-    return re.sub(r"\s+", " ", line.replace("[", "").replace("]", "")).strip()
+    return re.sub(r"\s+", " ", re.sub(r"<\d+(?:\.\d+)?>", " ", line).replace("[", "").replace("]", "")).strip()
 
 
 def load_script(path):

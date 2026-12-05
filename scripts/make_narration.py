@@ -12,6 +12,7 @@ Runs itself in the voice environment from setup_voice.sh when this Python lacks 
 import importlib.util
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -38,7 +39,7 @@ def load(script):
 
 def plain(line):
     """The words as spoken: without the [brackets]."""
-    return " ".join(line.replace("[", "").replace("]", "").split())
+    return " ".join(re.sub(r"<\d+(?:\.\d+)?>", " ", line).replace("[", "").replace("]", "").split())
 
 
 def _json(path):

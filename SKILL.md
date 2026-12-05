@@ -91,6 +91,24 @@ The viewer must always see what the narrator is talking about. Two failures to a
 Silence is fine: after a line, a pause that lets a point land is good pacing. The rule is about speech.
 Every framework's check reports it (`sync_report.txt`).
 
+## Pacing
+
+Lines are 0.5 s apart and sections about 2.5 s. With nothing else, a video explains one thing and
+goes straight on to the next, which sounds robotic. Give a point a moment to land with a pause mark
+in `narration.py`: `<0.5>` is half a second of silence, and the picture waits with the voice.
+- Where: after a question to the viewer, after a result or a punchline, before a change of direction
+  ("But ...", "Now ..."), and before the closing line about what comes next.
+- How long: 0.4 to 0.7 s. About 10 to 20 marks in a 5 minute video, which makes it 2-3% longer. Not
+  after every line: a pause everywhere is as flat as none, and the video gets slow.
+- Inside a line, only between sentences or after a colon, where the voice already pauses: the clip is
+  cut in the quiet there. In the middle of a phrase the cut is audible. At the end of a line the mark
+  adds to the gap before the next line.
+- Marks need no new audio: add or move them, then rebuild the timeline and render.
+- They work in every framework that animates to the timeline (Remotion, three.js, Motion Canvas,
+  Manim Community, Blender). ManimGX ignores them: use `hold(self, ...)` or `self.wait` there.
+
+In a series, a video is watched whenever, so never say "today": say "in this chapter" or "in this video".
+
 ## Steps
 
 1. **Research first.** Read the paper or source and, when the video is about the user's project,
@@ -109,7 +127,9 @@ Every framework's check reports it (`sync_report.txt`).
    `SECTIONS = {first_key: "3 · Title"}`, the line each section starts with. Spoken form, not screen
    form: "L L M", "G R P O", "two point six B", "zero point four three", no symbols, no CamelCase, no
    code identifiers. Wrap in `[brackets]` the words each animation should play on; brackets are not
-   spoken, and moving them never needs new audio.
+   spoken, and moving them never needs new audio. A `<0.6>` mark adds that many seconds of silence: between two
+   sentences (the clip is cut in the quiet there) or at the end of a line. Use it where a point should
+   land (after a question, a result, before a change of topic), not after every line.
 4. **Generate the voice** in the background: `python3 <skill>/scripts/make_narration.py <dir>/narration.py`
    (Kokoro speaks, Whisper transcribes it back and times every word; about 0.4 s per second of speech
    on 8 cores). Read `audio/report.json`: rewrite any line flagged `<-- check` (word error rate > 0.15)
@@ -253,6 +273,7 @@ Check the result either way: duration with `ffprobe`, a few frames
 - Worked examples with real numbers (as in the SEC example: 2 of 8 correct → mean 0.25 → std 0.433 → ±Â).
 - No speech over an empty screen and no more than about 4 s of speech with nothing new on screen
   (`sync_report.txt` is empty); deliberate silent pauses for emphasis are fine.
+- Paced, not robotic: pause marks where a point should land (see Pacing), and not everywhere.
 - No rushed beats: an animation can't outrun its words, so long animations need long spans.
 - High contrast, the theme's colors only, PT Serif, nothing smaller than 28 px at 1080p.
 - The project section names the real files, scores and constraints, and gives an ordered plan.
